@@ -36,13 +36,31 @@ object LlmEngine {
 
     private var llm: LlmWrapper? = null
     private var initialized = false
+    var activeCompute: String = "?"
+        private set
     val isModelReady = AtomicBoolean(false)
 
-    fun init(context: Context, onLog: (String) -> Unit) {
-        if (initialized) return
-        GenieXSdk.getInstance().init(context)
-        initialized = true
-        onLog("GenieX SDK initialized")
+    fun init(context: Context, onLog: (String) -> Unit): Boolean {
+        if (initialized) return true
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var ok = false
+        GenieXSdk.getInstance().init(
+            context,
+            object : GenieXSdk.InitCallback {
+                override fun onSuccess() {
+                    ok = true
+                    latch.countDown()
+                }
+                override fun onFailure(reason: String) {
+                    onLog("SDK init failure: $reason")
+                    latch.countDown()
+                }
+            },
+        )
+        latch.await(60, java.util.concurrent.TimeUnit.SECONDS)
+        initialized = ok
+        onLog(if (ok) "GenieX SDK initialized (plugins registered)" else "GenieX SDK init did NOT succeed")
+        return ok
     }
 
     /** Pull (download) the GGUF model. Blocking; emits progress via onLog. */
@@ -86,23 +104,44 @@ object LlmEngine {
                 onLog("model not pulled")
                 return@runBlocking false
             }
-            val result = LlmWrapper.builder().llmCreateInput(
-                LlmCreateInput(
-                    model_path = paths.model_path,
-                    tokenizer_path = paths.tokenizer_path,
-                    config = ModelConfig(nCtx = nCtx, nGpuLayers = nGpuLayers),
-                    runtime_id = "llama_cpp",
-                    compute_unit = ComputeUnitValue.NPU.value,
-                ),
-            ).build()
-            result.onSuccess {
-                llm = it
-                isModelReady.set(true)
-                onLog("model loaded (nCtx=$nCtx, nGpuLayers=$nGpuLayers, compute=NPU)")
-            }.onFailure {
-                isModelReady.set(false)
-                onLog("load failed: ${it.message}")
-            }.isSuccess
+            val pluginId = paths.runtime_id.ifEmpty { "llama_cpp" }
+            onLog("runtime_id from paths='${paths.runtime_id}' -> use '$pluginId'")
+            onLog("model_path=${paths.model_path}")
+            // Try NPU(999) -> GPU(99) -> CPU(0). First that loads wins.
+            val attempts = listOf(
+                "NPU" to ComputeUnitValue.NPU.value,
+                "GPU" to ComputeUnitValue.GPU.value,
+                "CPU" to ComputeUnitValue.CPU.value,
+            )
+            for ((label, unit) in attempts) {
+                val gpu = when (label) {
+                    "NPU" -> 999
+                    "GPU" -> 99
+                    else -> 0
+                }
+                onLog("try compute=$label (nGpuLayers=$gpu) ...")
+                val result = LlmWrapper.builder().llmCreateInput(
+                    LlmCreateInput(
+                        model_path = paths.model_path,
+                        tokenizer_path = paths.tokenizer_path,
+                        config = ModelConfig(nCtx = nCtx, nGpuLayers = gpu),
+                        runtime_id = pluginId,
+                        compute_unit = unit,
+                    ),
+                ).build()
+                if (result.isSuccess) {
+                    llm = result.getOrThrow()
+                    isModelReady.set(true)
+                    activeCompute = label
+                    onLog("✅ loaded via $label (nCtx=$nCtx)")
+                    return true
+                } else {
+                    onLog("  $label failed: ${result.exceptionOrNull()?.message}")
+                }
+            }
+            isModelReady.set(false)
+            onLog("all compute units failed")
+            false
         }
     }
 

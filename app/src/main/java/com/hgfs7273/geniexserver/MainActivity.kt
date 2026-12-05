@@ -28,23 +28,13 @@ class MainActivity : AppCompatActivity() {
             setPadding(32, 32, 32, 32)
         }
         val title = TextView(this).apply { text = "GenieX LLM Server (POC)" }
-        val btnStart = Button(this).apply { text = "1. 拉模型 + 載入 + 啟動伺服器" }
-        val btnCpu = Button(this).apply { text = "切換 Compute：目前 NPU（點擊切 CPU）" }
+        val btnStart = Button(this).apply { text = "1. 拉模型 + 載入（自動 NPU→GPU→CPU）+ 啟動伺服器" }
         logView = TextView(this).apply { setTextSize(12f) }
         layout.addView(title)
         layout.addView(btnStart)
-        layout.addView(btnCpu)
         layout.addView(logView)
         root.addView(layout)
         setContentView(root)
-
-        var useNpu = true
-        btnCpu.setOnClickListener {
-            useNpu = !useNpu
-            btnCpu.text = if (useNpu) "切換 Compute：目前 NPU（點擊切 CPU）" else "切換 Compute：目前 CPU（點擊切 NPU）"
-            LlmEngine.nGpuLayers = if (useNpu) 99 else 0
-            log("compute 切換為 ${if (useNpu) "NPU" else "CPU"}（重載模型後生效）")
-        }
 
         btnStart.setOnClickListener {
             logView.text = ""
@@ -52,7 +42,11 @@ class MainActivity : AppCompatActivity() {
             scope.launch(Dispatchers.IO) {
                 try {
                     log("init SDK ...")
-                    LlmEngine.init(this@MainActivity) { log(it) }
+                    if (!LlmEngine.init(this@MainActivity) { log(it) }) {
+                        log("INIT FAILED — abort")
+                        btnStart.post { btnStart.isEnabled = true }
+                        return@launch
+                    }
 
                     if (!LlmEngine.isPulled()) {
                         log("pulling ${LlmEngine.modelName} ${LlmEngine.precision} ...")
