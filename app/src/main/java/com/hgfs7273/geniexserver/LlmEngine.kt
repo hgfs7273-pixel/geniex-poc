@@ -133,8 +133,8 @@ object LlmEngine {
                     llm = result.getOrThrow()
                     isModelReady.set(true)
                     activeCompute = label
-                    onLog("✅ loaded via $label (nCtx=$nCtx)")
-                    return true
+                    onLog("LOADED via $label (nCtx=$nCtx)")
+                    return@runBlocking true
                 } else {
                     onLog("  $label failed: ${result.exceptionOrNull()?.message}")
                 }
