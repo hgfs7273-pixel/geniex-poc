@@ -13,7 +13,10 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: android-actions/setup-android@v3
+
+      # ubuntu-latest ships Android SDK at $ANDROID_SDK_ROOT with licenses accepted
+      - name: Configure SDK path
+        run: echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
 
       - name: Install Gradle 8.7
         run: |
