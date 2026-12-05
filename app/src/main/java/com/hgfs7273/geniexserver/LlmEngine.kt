@@ -66,7 +66,7 @@ object LlmEngine {
                         onLog("model downloaded")
                     }
                     is ModelManagerWrapper.PullEvent.Error -> {
-                        onLog("download error: ${event.error.message}")
+                        onLog("download error: ${event.message}")
                     }
                 }
             }
@@ -75,33 +75,35 @@ object LlmEngine {
     }
 
     fun isPulled(): Boolean =
-        runCatching { ModelManagerWrapper.getPaths(modelName) != null }.getOrDefault(false)
+        runBlocking { runCatching { ModelManagerWrapper.getPaths(modelName) != null }.getOrDefault(false) }
 
     /** Load the model with our nCtx. Blocking. */
     fun load(onLog: (String) -> Unit): Boolean {
         if (llm != null) return true
-        val paths = ModelManagerWrapper.getPaths(modelName)
-        if (paths == null) {
-            onLog("model not pulled")
-            return false
+        return runBlocking {
+            val paths = ModelManagerWrapper.getPaths(modelName)
+            if (paths == null) {
+                onLog("model not pulled")
+                return@runBlocking false
+            }
+            val result = LlmWrapper.builder().llmCreateInput(
+                LlmCreateInput(
+                    model_path = paths.model_path,
+                    tokenizer_path = paths.tokenizer_path,
+                    config = ModelConfig(nCtx = nCtx, nGpuLayers = nGpuLayers),
+                    runtime_id = "llama_cpp",
+                    compute_unit = ComputeUnitValue.NPU.value,
+                ),
+            ).build()
+            result.onSuccess {
+                llm = it
+                isModelReady.set(true)
+                onLog("model loaded (nCtx=$nCtx, nGpuLayers=$nGpuLayers, compute=NPU)")
+            }.onFailure {
+                isModelReady.set(false)
+                onLog("load failed: ${it.message}")
+            }.isSuccess
         }
-        val result = LlmWrapper.builder().llmCreateInput(
-            LlmCreateInput(
-                model_path = paths.model_path,
-                tokenizer_path = paths.tokenizer_path,
-                config = ModelConfig(nCtx = nCtx, nGpuLayers = nGpuLayers),
-                runtime_id = "llama_cpp",
-                compute_unit = ComputeUnitValue.NPU.value,
-            ),
-        ).build()
-        return result.onSuccess {
-            llm = it
-            isModelReady.set(true)
-            onLog("model loaded (nCtx=$nCtx, compute=NPU)")
-        }.onFailure {
-            isModelReady.set(false)
-            onLog("load failed: ${it.message}")
-        }.isSuccess
     }
 
     /**
