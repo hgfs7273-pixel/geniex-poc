@@ -79,6 +79,17 @@ class ServerApi(private val port: Int, private val onStatus: (String) -> Unit) :
         val chars = q["chars"]?.toIntOrNull() ?: 22000
         val genTokens = q["tokens"]?.toIntOrNull() ?: 64
 
+        if (!LlmEngine.tryAcquire()) {
+            return json(JSONObject().put("ok", false).put("error", "busy: another generation is running"))
+        }
+        try {
+            return benchLocked(unit, layers, threads, chars, genTokens)
+        } finally {
+            LlmEngine.release()
+        }
+    }
+
+    private fun benchLocked(unit: String, layers: Int, threads: Int, chars: Int, genTokens: Int): Response {
         val ok = LlmEngine.loadWith(unit, layers, threads) { log(it) }
         if (!ok) {
             return json(JSONObject().put("ok", false).put("error", "load failed for $unit/$layers"))
@@ -182,30 +193,37 @@ class ServerApi(private val port: Int, private val onStatus: (String) -> Unit) :
         log("REQ msgs=${messages.size} rawChars=$rawChars tools=${if (toolsJson != null) "yes" else "no"} stream=$stream maxTokens=$maxTokens")
 
         if (!stream) {
-            val r = LlmEngine.generate(
-                messages = messages, toolsJson = toolsJson, enableThinking = false,
-                maxTokens = maxTokens, onToken = {}, isCancelled = { false }
-            )
-            log("DONE promptTok=${r.actualPromptTokens} genTok=${r.generatedTokens} prefill=${r.promptTimeMs}ms(${r.prefillSpeed}t/s) decode=${r.decodeTimeMs}ms(${r.decodingSpeed}t/s) ttft=${r.ttftMs}ms stop=${r.stopReason} total=${r.elapsedMs}ms trunc=${r.truncated}")
-            val (content, toolCalls) = ToolCallParser.split(r.text)
-            val msg = JSONObject().put("role", "assistant").put("content", content)
-            if (toolCalls != null) msg.put("tool_calls", toolCalls)
-            val choice = JSONObject()
-                .put("index", 0)
-                .put("message", msg)
-                .put("finish_reason", finishReason(toolCalls != null, r.truncated))
-            return json(
-                JSONObject()
-                    .put("id", id)
-                    .put("object", "chat.completion")
-                    .put("created", created)
-                    .put("model", model)
-                    .put("choices", JSONArray().put(choice))
-                    .put("usage", JSONObject()
-                        .put("prompt_tokens", r.actualPromptTokens)
-                        .put("completion_tokens", r.generatedTokens)
-                        .put("total_tokens", r.actualPromptTokens + r.generatedTokens))
-            )
+            if (!LlmEngine.tryAcquire()) {
+                return json(JSONObject().put("error", "busy"))
+            }
+            try {
+                val r = LlmEngine.generate(
+                    messages = messages, toolsJson = toolsJson, enableThinking = false,
+                    maxTokens = maxTokens, onToken = {}, isCancelled = { false }
+                )
+                log("DONE promptTok=${r.actualPromptTokens} genTok=${r.generatedTokens} prefill=${r.promptTimeMs}ms(${r.prefillSpeed}t/s) decode=${r.decodeTimeMs}ms(${r.decodingSpeed}t/s) ttft=${r.ttftMs}ms stop=${r.stopReason} total=${r.elapsedMs}ms trunc=${r.truncated}")
+                val (content, toolCalls) = ToolCallParser.split(r.text)
+                val msg = JSONObject().put("role", "assistant").put("content", content)
+                if (toolCalls != null) msg.put("tool_calls", toolCalls)
+                val choice = JSONObject()
+                    .put("index", 0)
+                    .put("message", msg)
+                    .put("finish_reason", finishReason(toolCalls != null, r.truncated))
+                return json(
+                    JSONObject()
+                        .put("id", id)
+                        .put("object", "chat.completion")
+                        .put("created", created)
+                        .put("model", model)
+                        .put("choices", JSONArray().put(choice))
+                        .put("usage", JSONObject()
+                            .put("prompt_tokens", r.actualPromptTokens)
+                            .put("completion_tokens", r.generatedTokens)
+                            .put("total_tokens", r.actualPromptTokens + r.generatedTokens))
+                )
+            } finally {
+                LlmEngine.release()
+            }
         }
 
         // ---- Real SSE streaming: frames are written to a pipe as tokens arrive ----
@@ -213,6 +231,13 @@ class ServerApi(private val port: Int, private val onStatus: (String) -> Unit) :
         val pipeIn = PipedInputStream(pipeOut, 1 shl 16)
 
         scope.launch {
+            if (!LlmEngine.tryAcquire()) {
+                try {
+                    writeFrame(pipeOut, id, created, model, JSONObject(), null)
+                } catch (_: Exception) {}
+                try { pipeOut.close() } catch (_: Exception) {}
+                return@launch
+            }
             try {
                 writeFrame(pipeOut, id, created, model, JSONObject().put("role", "assistant"), null)
                 val sb = StringBuilder()
@@ -242,6 +267,7 @@ class ServerApi(private val port: Int, private val onStatus: (String) -> Unit) :
                 } catch (_: Exception) {
                 }
             } finally {
+                LlmEngine.release()
                 try { pipeOut.close() } catch (_: Exception) {}
             }
         }

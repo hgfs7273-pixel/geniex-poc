@@ -36,6 +36,13 @@ object LlmEngine {
 
     private var llm: LlmWrapper? = null
     private var initialized = false
+    // Serializes load/unload/generate: reloading while a generation runs crashes natively.
+    val modelLock = Object()
+    private val busy = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Try to acquire the engine; returns false if a generation is already running. */
+    fun tryAcquire(): Boolean = busy.compareAndSet(false, true)
+    fun release() = busy.set(false)
     var activeCompute: String = "?"
         private set
     val isModelReady = AtomicBoolean(false)
