@@ -74,6 +74,12 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         log("server already running on 18182")
                     }
+
+                    // Foreground service so the server survives backgrounding/screen lock.
+                    runOnUiThread {
+                        startForegroundService(Intent(this@MainActivity, ServerService::class.java))
+                        log("foreground service started (background-safe)")
+                    }
                 } catch (e: Exception) {
                     log("EXCEPTION: ${e.javaClass.simpleName}: ${e.message}")
                 } finally {
