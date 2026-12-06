@@ -151,9 +151,12 @@ object LlmEngine {
         val promptTokensEst: Int,
         val actualPromptTokens: Int,
         val generatedTokens: Int,
-        val promptTimeMs: Long,
-        val decodeTimeMs: Long,
+        val promptTimeMs: Double,
+        val decodeTimeMs: Double,
         val prefillSpeed: Double,
+        val decodingSpeed: Double,
+        val ttftMs: Double,
+        val stopReason: String,
         val truncated: Boolean,
         val elapsedMs: Long,
     )
@@ -189,10 +192,13 @@ object LlmEngine {
         val promptTokensEst = estimateTokens(templated.formattedText)
         val sb = StringBuilder()
         var tokens = 0
-        var pTime = 0L
-        var dTime = 0L
+        var pTime = 0.0
+        var dTime = 0.0
         var pSpeed = 0.0
-        var actualPromptTokens = 0
+        var dSpeed = 0.0
+        var ttft = 0.0
+        var stopReason = ""
+        var actualPromptTokens = 0L
         val t0 = System.currentTimeMillis()
         runBlocking {
             wrapper.generateStreamFlow(
@@ -210,6 +216,9 @@ object LlmEngine {
                         pTime = p.promptTimeMs
                         dTime = p.decodeTimeMs
                         pSpeed = p.prefillSpeed
+                        dSpeed = p.decodingSpeed
+                        ttft = p.ttftMs
+                        stopReason = p.stopReason ?: ""
                         actualPromptTokens = p.totalPromptTokens
                     }
                     is LlmStreamResult.Error -> throw r.throwable
@@ -220,12 +229,15 @@ object LlmEngine {
             text = sb.toString(),
             promptChars = promptChars,
             promptTokensEst = promptTokensEst,
-            actualPromptTokens = if (actualPromptTokens > 0) actualPromptTokens else promptTokensEst,
+            actualPromptTokens = if (actualPromptTokens > 0L) actualPromptTokens.toInt() else promptTokensEst,
             generatedTokens = tokens,
             promptTimeMs = pTime,
             decodeTimeMs = dTime,
             prefillSpeed = pSpeed,
-            truncated = tokens >= maxTokens,
+            decodingSpeed = dSpeed,
+            ttftMs = ttft,
+            stopReason = stopReason,
+            truncated = stopReason.contains("length", true) || stopReason.contains("max", true) || tokens >= maxTokens,
             elapsedMs = System.currentTimeMillis() - t0,
         )
     }

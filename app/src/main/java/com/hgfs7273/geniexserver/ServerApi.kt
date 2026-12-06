@@ -113,7 +113,7 @@ class ServerApi(private val port: Int, private val onStatus: (String) -> Unit) :
                 messages = messages, toolsJson = toolsJson, enableThinking = false,
                 maxTokens = maxTokens, onToken = {}, isCancelled = { false }
             )
-            log("DONE promptTok=${r.actualPromptTokens} genTok=${r.generatedTokens} prefill=${r.promptTimeMs}ms(${r.prefillSpeed}t/s) decode=${r.decodeTimeMs}ms total=${r.elapsedMs}ms trunc=${r.truncated}")
+            log("DONE promptTok=${r.actualPromptTokens} genTok=${r.generatedTokens} prefill=${r.promptTimeMs}ms(${r.prefillSpeed}t/s) decode=${r.decodeTimeMs}ms(${r.decodingSpeed}t/s) ttft=${r.ttftMs}ms stop=${r.stopReason} total=${r.elapsedMs}ms trunc=${r.truncated}")
             val (content, toolCalls) = ToolCallParser.split(r.text)
             val msg = JSONObject().put("role", "assistant").put("content", content)
             if (toolCalls != null) msg.put("tool_calls", toolCalls)
@@ -152,7 +152,7 @@ class ServerApi(private val port: Int, private val onStatus: (String) -> Unit) :
                     },
                     isCancelled = { false }
                 )
-                log("DONE promptTok=${r.actualPromptTokens} genTok=${r.generatedTokens} prefill=${r.promptTimeMs}ms(${r.prefillSpeed}t/s) decode=${r.decodeTimeMs}ms total=${r.elapsedMs}ms trunc=${r.truncated}")
+                log("DONE promptTok=${r.actualPromptTokens} genTok=${r.generatedTokens} prefill=${r.promptTimeMs}ms(${r.prefillSpeed}t/s) decode=${r.decodeTimeMs}ms(${r.decodingSpeed}t/s) ttft=${r.ttftMs}ms stop=${r.stopReason} total=${r.elapsedMs}ms trunc=${r.truncated}")
                 val (content, toolCalls) = ToolCallParser.split(r.text)
                 if (toolCalls != null) {
                     writeFrame(pipeOut, id, created, model, JSONObject().put("tool_calls", toolCalls), null)
@@ -172,7 +172,7 @@ class ServerApi(private val port: Int, private val onStatus: (String) -> Unit) :
                 try { pipeOut.close() } catch (_: Exception) {}
             }
         }
-        return newChunkedResponse("text/event-stream", pipeIn)
+        return newChunkedResponse(Response.Status.OK, "text/event-stream", pipeIn)
     }
 
     private fun finishReason(hasToolCalls: Boolean, truncated: Boolean): String = when {
