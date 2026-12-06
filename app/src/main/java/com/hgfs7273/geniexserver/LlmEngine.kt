@@ -95,6 +95,60 @@ object LlmEngine {
     fun isPulled(): Boolean =
         runBlocking { runCatching { ModelManagerWrapper.getPaths(modelName) != null }.getOrDefault(false) }
 
+    /** Unload current model instance (if any). */
+    fun unload() {
+        llm?.let {
+            try { it.close() } catch (_: Exception) {}
+        }
+        llm = null
+        isModelReady.set(false)
+        activeCompute = "?"
+    }
+
+    /** Load the model with a specific compute unit / layer split. Blocking. */
+    fun loadWith(unitLabel: String, gpuLayers: Int, nThreads: Int = 4, onLog: (String) -> Unit): Boolean {
+        unload()
+        return runBlocking {
+            val paths = ModelManagerWrapper.getPaths(modelName)
+            if (paths == null) {
+                onLog("model not pulled")
+                return@runBlocking false
+            }
+            val pluginId = paths.runtime_id.ifEmpty { "llama_cpp" }
+            val unit = when (unitLabel.uppercase()) {
+                "GPU" -> ComputeUnitValue.GPU.value
+                "CPU" -> ComputeUnitValue.CPU.value
+                else -> ComputeUnitValue.NPU.value
+            }
+            onLog("load: unit=$unitLabel layers=$gpuLayers threads=$nThreads")
+            val result = LlmWrapper.builder().llmCreateInput(
+                LlmCreateInput(
+                    model_path = paths.model_path,
+                    tokenizer_path = paths.tokenizer_path,
+                    config = ModelConfig(
+                        nCtx = nCtx,
+                        nGpuLayers = gpuLayers,
+                        nThreads = nThreads,
+                        nThreadsBatch = nThreads,
+                    ),
+                    runtime_id = pluginId,
+                    compute_unit = unit,
+                ),
+            ).build()
+            if (result.isSuccess) {
+                llm = result.getOrThrow()
+                isModelReady.set(true)
+                activeCompute = "$unitLabel/$gpuLayers"
+                onLog("LOADED via $unitLabel (nGpuLayers=$gpuLayers, nCtx=$nCtx)")
+                true
+            } else {
+                isModelReady.set(false)
+                onLog("load failed: ${result.exceptionOrNull()?.message}")
+                false
+            }
+        }
+    }
+
     /** Load the model with our nCtx. Blocking. */
     fun load(onLog: (String) -> Unit): Boolean {
         if (llm != null) return true

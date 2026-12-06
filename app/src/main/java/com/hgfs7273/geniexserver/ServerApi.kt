@@ -40,6 +40,7 @@ class ServerApi(private val port: Int, private val onStatus: (String) -> Unit) :
                         .put("compute", LlmEngine.activeCompute)
                 )
                 uri == "/v1/models" && session.method == Method.GET -> models()
+                uri == "/bench" && session.method == Method.GET -> bench(session)
                 uri == "/v1/chat/completions" && session.method == Method.POST -> chatCompletions(session)
                 else -> newFixedLengthResponse(Response.Status.NOT_FOUND, "application/json", "{\"error\":\"not found\"}")
             }
@@ -66,6 +67,57 @@ class ServerApi(private val port: Int, private val onStatus: (String) -> Unit) :
         return json(JSONObject().put("object", "list").put("data", arr))
     }
 
+    /**
+     * GET /bench?unit=NPU|GPU|CPU&layers=N&threads=N&chars=N&tokens=N
+     * Reloads the model with the requested config, then measures prefill/decode.
+     */
+    private fun bench(session: IHTTPSession): Response {
+        val q = session.parameters ?: emptyMap()
+        val unit = q["unit"] ?: "NPU"
+        val layers = q["layers"]?.toIntOrNull() ?: 999
+        val threads = q["threads"]?.toIntOrNull() ?: 4
+        val chars = q["chars"]?.toIntOrNull() ?: 22000
+        val genTokens = q["tokens"]?.toIntOrNull() ?: 64
+
+        val ok = LlmEngine.loadWith(unit, layers, threads) { log(it) }
+        if (!ok) {
+            return json(JSONObject().put("ok", false).put("error", "load failed for $unit/$layers"))
+        }
+        val text = "這是一段用來測試速度的長文字內容。".repeat(chars / 17)
+        val t0 = System.currentTimeMillis()
+        return try {
+            val r = LlmEngine.generate(
+                messages = listOf("user" to text),
+                toolsJson = null,
+                enableThinking = false,
+                maxTokens = genTokens,
+                onToken = {},
+                isCancelled = { false },
+            )
+            val out = JSONObject()
+                .put("ok", true)
+                .put("unit", unit)
+                .put("layers", layers)
+                .put("threads", threads)
+                .put("promptChars", r.promptChars)
+                .put("promptTokens", r.actualPromptTokens)
+                .put("genTokens", r.generatedTokens)
+                .put("prefillMs", r.promptTimeMs)
+                .put("prefillTps", r.prefillSpeed)
+                .put("decodeMs", r.decodeTimeMs)
+                .put("decodeTps", r.decodingSpeed)
+                .put("ttftMs", r.ttftMs)
+                .put("stop", r.stopReason)
+                .put("wallMs", System.currentTimeMillis() - t0)
+            log("BENCH $out")
+            json(out)
+        } catch (e: Exception) {
+            Log.e("GeniexServer", "bench failed", e)
+            log("BENCH ERROR: ${e.message}")
+            json(JSONObject().put("ok", false).put("error", e.message ?: "bench failed"))
+        }
+    }
+
     private fun chatCompletions(session: IHTTPSession): Response {
         val buf = ByteArray(session.headers["content-length"]?.toIntOrNull() ?: 0)
         session.inputStream.read(buf, 0, buf.size)
@@ -84,6 +136,27 @@ class ServerApi(private val port: Int, private val onStatus: (String) -> Unit) :
             messages.add(m.optString("role", "user") to m.optString("content", ""))
         }
         val toolsJson = body.optJSONArray("tools")?.toString()
+
+        // Trim history if the prompt would exceed the context window.
+        // Keep the system message (index 0) and the newest turns.
+        run {
+            val budget = LlmEngine.nCtx - 1024
+            var est = LlmEngine.estimateTokens(
+                messages.joinToString("\n") { it.second } + (toolsJson ?: "")
+            )
+            var dropFrom = if (messages.isNotEmpty() && messages[0].first == "system") 1 else 0
+            while (est > budget && dropFrom < messages.size - 1) {
+                val removed = messages[dropFrom]
+                messages.removeAt(dropFrom)
+                est = LlmEngine.estimateTokens(
+                    messages.joinToString("\n") { it.second } + (toolsJson ?: "")
+                )
+                log("trimmed history: dropped ${removed.first} msg (${removed.second.length} chars), prompt~$est tok")
+            }
+            if (est > budget) {
+                log("!! STILL OVER BUDGET prompt~$est > $budget — dropping tools")
+            }
+        }
 
         val id = "chatcmpl-${System.currentTimeMillis()}-${idCounter++}"
         val created = System.currentTimeMillis() / 1000
