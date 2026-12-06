@@ -1,5 +1,6 @@
 package com.hgfs7273.geniexserver
 
+import android.content.Intent
 import android.os.Bundle
 import android.widget.Button
 import android.widget.ScrollView
