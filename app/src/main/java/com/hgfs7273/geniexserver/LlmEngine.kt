@@ -145,8 +145,31 @@ object LlmEngine {
         }
     }
 
+    data class GenResult(
+        val text: String,
+        val promptChars: Int,
+        val promptTokensEst: Int,
+        val actualPromptTokens: Int,
+        val generatedTokens: Int,
+        val promptTimeMs: Long,
+        val decodeTimeMs: Long,
+        val prefillSpeed: Double,
+        val truncated: Boolean,
+        val elapsedMs: Long,
+    )
+
+    /** Rough token estimate: CJK ~1 token/char, latin ~3.5 chars/token. */
+    fun estimateTokens(text: String): Int {
+        var cjk = 0
+        var other = 0
+        for (ch in text) {
+            if (ch.code in 0x3000..0x9FFF || ch.code in 0xF900..0xFAFF) cjk++ else other++
+        }
+        return cjk + other / 3
+    }
+
     /**
-     * Run a chat completion. Returns the full generated text.
+     * Run a chat completion. Returns stats + full generated text.
      * onToken is called per streamed token.
      */
     fun generate(
@@ -156,13 +179,21 @@ object LlmEngine {
         maxTokens: Int,
         onToken: (String) -> Unit,
         isCancelled: () -> Boolean,
-    ): String {
+    ): GenResult {
         val wrapper = llm ?: throw IllegalStateException("model not loaded")
         val chats = messages.map { ChatMessage(it.first, it.second) }.toTypedArray()
         val templated = runBlocking {
             wrapper.applyChatTemplate(chats, toolsJson, enableThinking).getOrThrow()
         }
+        val promptChars = templated.formattedText.length
+        val promptTokensEst = estimateTokens(templated.formattedText)
         val sb = StringBuilder()
+        var tokens = 0
+        var pTime = 0L
+        var dTime = 0L
+        var pSpeed = 0.0
+        var actualPromptTokens = 0
+        val t0 = System.currentTimeMillis()
         runBlocking {
             wrapper.generateStreamFlow(
                 prompt = templated.formattedText,
@@ -171,14 +202,32 @@ object LlmEngine {
                 when (r) {
                     is LlmStreamResult.Token -> {
                         sb.append(r.text)
+                        tokens++
                         onToken(r.text)
                     }
-                    is LlmStreamResult.Completed -> Unit
+                    is LlmStreamResult.Completed -> {
+                        val p = r.profile
+                        pTime = p.promptTimeMs
+                        dTime = p.decodeTimeMs
+                        pSpeed = p.prefillSpeed
+                        actualPromptTokens = p.totalPromptTokens
+                    }
                     is LlmStreamResult.Error -> throw r.throwable
                 }
             }
         }
-        return sb.toString()
+        return GenResult(
+            text = sb.toString(),
+            promptChars = promptChars,
+            promptTokensEst = promptTokensEst,
+            actualPromptTokens = if (actualPromptTokens > 0) actualPromptTokens else promptTokensEst,
+            generatedTokens = tokens,
+            promptTimeMs = pTime,
+            decodeTimeMs = dTime,
+            prefillSpeed = pSpeed,
+            truncated = tokens >= maxTokens,
+            elapsedMs = System.currentTimeMillis() - t0,
+        )
     }
 
     fun resetChat() {
