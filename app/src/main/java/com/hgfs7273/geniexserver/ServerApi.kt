@@ -57,6 +57,30 @@ class ServerApi(private val port: Int, private val onStatus: (String) -> Unit) :
     private fun json(o: JSONObject): Response =
         newFixedLengthResponse(Response.Status.OK, "application/json", o.toString())
 
+    private fun jsonBusy(): Response =
+        newFixedLengthResponse(
+            Response.Status.SERVICE_UNAVAILABLE, "application/json",
+            JSONObject().put("error", "busy: engine still generating").toString()
+        )
+
+    /**
+     * Waits up to [BUSY_WAIT_MS] for the engine lock, so a retried or queued
+     * request is served instead of dropped with an empty response.
+     */
+    private fun acquireEngine(): Boolean {
+        val deadline = System.currentTimeMillis() + BUSY_WAIT_MS
+        while (!LlmEngine.tryAcquire()) {
+            if (System.currentTimeMillis() >= deadline) return false
+            try { Thread.sleep(500) } catch (_: InterruptedException) { return false }
+        }
+        return true
+    }
+
+    companion object {
+        /** Max time a request waits for a busy engine before returning HTTP 503. */
+        private const val BUSY_WAIT_MS = 240_000L
+    }
+
     private fun models(): Response {
         val arr = JSONArray().put(
             JSONObject()
@@ -193,8 +217,8 @@ class ServerApi(private val port: Int, private val onStatus: (String) -> Unit) :
         log("REQ msgs=${messages.size} rawChars=$rawChars tools=${if (toolsJson != null) "yes" else "no"} stream=$stream maxTokens=$maxTokens")
 
         if (!stream) {
-            if (!LlmEngine.tryAcquire()) {
-                return json(JSONObject().put("error", "busy"))
+            if (!acquireEngine()) {
+                return jsonBusy()
             }
             try {
                 val r = LlmEngine.generate(
@@ -227,17 +251,17 @@ class ServerApi(private val port: Int, private val onStatus: (String) -> Unit) :
         }
 
         // ---- Real SSE streaming: frames are written to a pipe as tokens arrive ----
+        // Acquire the engine BEFORE opening the stream: if we handed back a chunked
+        // response and only then found the engine busy, the client would get an
+        // empty 200 stream ("empty response" on Minis). On wait timeout we return
+        // a proper HTTP 503 so the client can retry.
+        if (!acquireEngine()) {
+            return jsonBusy()
+        }
         val pipeOut = PipedOutputStream()
         val pipeIn = PipedInputStream(pipeOut, 1 shl 16)
 
         scope.launch {
-            if (!LlmEngine.tryAcquire()) {
-                try {
-                    writeFrame(pipeOut, id, created, model, JSONObject(), null)
-                } catch (_: Exception) {}
-                try { pipeOut.close() } catch (_: Exception) {}
-                return@launch
-            }
             try {
                 writeFrame(pipeOut, id, created, model, JSONObject().put("role", "assistant"), null)
                 val sb = StringBuilder()
@@ -271,6 +295,11 @@ class ServerApi(private val port: Int, private val onStatus: (String) -> Unit) :
                 Log.e("GeniexServer", "stream failed", e)
                 log("STREAM ERROR: ${e.message}")
                 try {
+                    // Never end the stream with zero content — clients surface that
+                    // as "empty response" instead of a readable error.
+                    writeFrame(pipeOut, id, created, model,
+                        JSONObject().put("content", "[GenieX server error: ${e.message}]"), null)
+                    writeFrame(pipeOut, id, created, model, JSONObject(), "stop")
                     pipeOut.write("data: [DONE]\n\n".toByteArray())
                     pipeOut.flush()
                 } catch (_: Exception) {
