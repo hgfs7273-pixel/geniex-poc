@@ -72,7 +72,7 @@ class ServerApi(private val port: Int, private val onStatus: (String) -> Unit) :
      * Reloads the model with the requested config, then measures prefill/decode.
      */
     private fun bench(session: IHTTPSession): Response {
-        val q = session.parameters ?: emptyMap()
+        val q = session.parms ?: emptyMap()
         val unit = q["unit"] ?: "NPU"
         val layers = q["layers"]?.toIntOrNull() ?: 999
         val threads = q["threads"]?.toIntOrNull() ?: 4
