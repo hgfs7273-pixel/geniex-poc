@@ -29,6 +29,9 @@ android {
     }
     packaging {
         resources.excludes += "META-INF/*"
+        // GenieXSdk.init() 用 File(nativeLibDir, "libgeniex_plugin_<id>.so").exists()
+        // 決定要不要註冊 plugin；不解壓就永遠不存在 → "Invalid plugin"
+        jniLibs.useLegacyPackaging = true
     }
 }
 
