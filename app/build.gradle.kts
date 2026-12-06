@@ -11,8 +11,8 @@ android {
         applicationId = "com.hgfs7273.geniexserver"
         minSdk = 31
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 8
+        versionName = "0.8.0"
     }
 
     buildTypes {

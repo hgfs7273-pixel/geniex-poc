@@ -241,15 +241,24 @@ class ServerApi(private val port: Int, private val onStatus: (String) -> Unit) :
             try {
                 writeFrame(pipeOut, id, created, model, JSONObject().put("role", "assistant"), null)
                 val sb = StringBuilder()
+                val filter = ToolCallParser.StreamFilter()
                 val r = LlmEngine.generate(
                     messages = messages, toolsJson = toolsJson, enableThinking = false,
                     maxTokens = maxTokens,
                     onToken = { t ->
                         sb.append(t)
-                        writeFrame(pipeOut, id, created, model, JSONObject().put("content", t), null)
+                        // Strip tool-call markers from the visible content stream.
+                        val clean = filter.feed(t)
+                        if (clean.isNotEmpty()) {
+                            writeFrame(pipeOut, id, created, model, JSONObject().put("content", clean), null)
+                        }
                     },
                     isCancelled = { false }
                 )
+                val tail = filter.finish()
+                if (tail.isNotEmpty()) {
+                    writeFrame(pipeOut, id, created, model, JSONObject().put("content", tail), null)
+                }
                 log("DONE promptTok=${r.actualPromptTokens} genTok=${r.generatedTokens} prefill=${r.promptTimeMs}ms(${r.prefillSpeed}t/s) decode=${r.decodeTimeMs}ms(${r.decodingSpeed}t/s) ttft=${r.ttftMs}ms stop=${r.stopReason} total=${r.elapsedMs}ms trunc=${r.truncated}")
                 val (content, toolCalls) = ToolCallParser.split(r.text)
                 if (toolCalls != null) {
